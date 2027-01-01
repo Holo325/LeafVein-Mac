@@ -13,10 +13,10 @@ static NSString *dir(void) {
 #ifdef LV_TEST
   NSString *temp = NSProcessInfo.processInfo.environment[@"LV_TEST_HOME"];
   if (temp)
-    return [temp stringByAppendingString:@"/Library/Application Support/LeafVeinMacPreview/0.4.3-p1"];
+    return [temp stringByAppendingString:@"/Library/Application Support/LeafVeinMacPreview/0.5.2"];
 #endif
   return [NSHomeDirectory()
-      stringByAppendingString:@"/Library/Application Support/LeafVeinMacPreview/0.4.3-p1"];
+      stringByAppendingString:@"/Library/Application Support/LeafVeinMacPreview/0.5.2"];
 }
 static NSString *path(NSString *n) { return [dir() stringByAppendingPathComponent:n]; }
 static NSString *json(id x) {
@@ -62,7 +62,7 @@ static LVPanel *panel(BOOL click) {
   return p;
 }
 @interface Leaf : NSObject <NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler,
-                            CLLocationManagerDelegate>
+                            CLLocationManagerDelegate, AVAudioPlayerDelegate>
 @end
 @implementation Leaf {
   WKWebView *web;
@@ -74,10 +74,14 @@ static LVPanel *panel(BOOL click) {
   NSMutableData *buffer;
   BOOL pollPending, ready, testing, usingUI, wasFront, browsing, wasDark;
   EventHotKeyRef hot;
+  id mouseMonitor;
+  NSPoint mouseDownPt;
+  BOOL mouseDownValid;
   NSString *mode;
   NSArray *sizes;
   NSDictionary *cfg;
   AVAudioPlayer *player;
+  NSNumber *audioToken;
   NSTask *alertPlayer;
   NSMutableArray *alerts;
   BOOL statusReady, statusFailed;
@@ -137,9 +141,24 @@ static LVPanel *panel(BOOL click) {
        before = [now compare:b] == NSOrderedAscending;
   return [a compare:b] == NSOrderedDescending ? (after || before) : (after && before);
 }
+- (NSString *)voiceForKind:(NSString *)kind {
+  NSString *key = [kind isEqual:@"approval"] ? @"approvalVoice" : @"completeVoice";
+  NSString *scene = cfg[key];
+  if (scene && [@[ @"ja", @"zh", @"en" ] containsObject:scene])
+    return scene;
+  NSString *daily = cfg[@"voice"];
+  if (daily && [@[ @"ja", @"zh", @"en" ] containsObject:daily])
+    return daily;
+  return @"ja";
+}
 - (void)startNextAlert {
-  if (alertPlayer || !alerts.count)
+  if (alertPlayer)
     return;
+  if (!alerts.count) {
+    if (ready)
+      [self run:@"alertVoice" args:@[ @NO ]];
+    return;
+  }
   NSArray *event = alerts.firstObject;
   [alerts removeObjectAtIndex:0];
   if ([event[3] isEqual:@"automatic"] &&
@@ -178,6 +197,8 @@ static LVPanel *panel(BOOL click) {
   NSError *err = nil;
   if ([t launchAndReturnError:&err]) {
     alertPlayer = t;
+    if (ready)
+      [self run:@"alertVoice" args:@[ @YES ]];
     [self trace:[NSString stringWithFormat:@"%@ %@ %@ volume=%@", event[3], lang,
                                            file.lastPathComponent, event[2]]];
   } else {
@@ -190,9 +211,7 @@ static LVPanel *panel(BOOL click) {
 - (void)alert:(NSString *)kind preview:(BOOL)preview {
   if (testing || ![@[ @"complete", @"approval" ] containsObject:kind])
     return;
-  NSString *lang = cfg[@"voice"] ?: @"ja";
-  if (![@[ @"ja", @"zh", @"en" ] containsObject:lang])
-    lang = @"ja";
+  NSString *lang = [self voiceForKind:kind];
   double volume = MIN(1., MAX(0., [(cfg[@"taskVolume"] ?: @40) doubleValue] / 100.));
   if (!volume) {
     [self trace:@"skip volume=0"];
@@ -336,6 +355,88 @@ static LVPanel *panel(BOOL click) {
              configuration:options
          completionHandler:nil];
 }
+- (void)applyOrRestoreTheme:(BOOL)restore {
+  if (testing)
+    return;
+  if (prompt(restore ? @"恢复此前的外观？" : @"应用暖白和石墨主题？",
+             restore
+                 ? @"还原本应用保存的明暗配色和受管理的字体字号。安装后对这两组配色的手动修改会被替换。"
+                 : @"将备份原配色并更新 ~/.codex/config.toml 的外观字段。",
+             @[ @"取消", @"继续" ]) != 1)
+    return;
+  // Serialize with pending font writes. Validate the original palette before
+  // changing any managed preferences or disabling appearance sync.
+  __block BOOL ok = NO;
+  dispatch_sync(writes, ^{
+    if (restore && (!execute(@"theme", @[ @"restore", @"--test" ]) ||
+                    !execute(@"prefs", @[ @"all" ])))
+      return;
+    ok = execute(@"theme", @[ restore ? @"restore" : @"apply" ]);
+  });
+  if (ok && restore) {
+    NSMutableDictionary *settings = [cfg mutableCopy] ?: [NSMutableDictionary new];
+    settings[@"sync"] = @NO;
+    settings[@"fontEnabled"] = @NO;
+    cfg = settings;
+    [D setObject:settings forKey:@"mac052"];
+    [self js:@"p.sync=false;p.fontEnabled=false;lastSync='';render()"];
+  }
+  prompt(ok ? @"外观已更新" : @"部分外观未更新",
+         ok ? @"若客户端尚未刷新，请在任务结束后重开 ChatGPT。"
+            : @"请检查配置与原主题备份。遇到内联配色、旧版空备份或文件冲突时，请先保留原件并查阅恢复说明。",
+         @[ @"好" ]);
+}
+- (void)copyDiagnostics {
+  NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+  NSDictionary *chatInfo = [NSDictionary
+      dictionaryWithContentsOfFile:@"/Applications/ChatGPT.app/Contents/Info.plist"];
+  NSString *chatVer = chatInfo[@"CFBundleShortVersionString"] ?: @"missing";
+  NSString *readyVer =
+      [NSString stringWithContentsOfFile:path(@"READY") encoding:NSUTF8StringEncoding error:nil]
+          ?: @"none";
+  BOOL hasExpr = [FM fileExistsAtPath:path(@"expressions/speaking-body.png")];
+  BOOL hasEgg = [FM fileExistsAtPath:path(@"audio/portrait/ja-0.mp3")];
+  NSString *logPath = [[dir() stringByDeletingLastPathComponent]
+      stringByAppendingPathComponent:@"notification.log"];
+  NSString *tail = @"(none)";
+  NSString *rawLog = [NSString stringWithContentsOfFile:logPath
+                                               encoding:NSUTF8StringEncoding
+                                                  error:nil];
+  if (rawLog.length) {
+    NSArray *lines = [rawLog componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet];
+    NSMutableArray *clean = [NSMutableArray new];
+    for (NSString *l in lines)
+      if (l.length)
+        [clean addObject:l];
+    NSRange r = NSMakeRange(clean.count > 8 ? clean.count - 8 : 0, MIN(clean.count, 8));
+    tail = [[clean subarrayWithRange:r] componentsJoinedByString:@"\n"];
+  }
+  NSString *report = [NSString
+      stringWithFormat:
+          @"LeafVein Mac Diagnostics (sanitized)\n"
+          @"App: %@ (%@)\n"
+          @"macOS: %@ (arm64)\n"
+          @"ChatGPT.app: %@\n"
+          @"Resources: READY=%@ expressions=%d portraitJa=%d\n"
+          @"Settings: voice=%@ opening=%@ portrait=%@ rest=%@ complete=%@ approval=%@ "
+          @"portraitTap=%d gauge=%@ fontEnabled=%d task=%d remind=%d appearance=%@\n"
+          @"Notification log tail:\n%@\n",
+          info[@"CFBundleShortVersionString"] ?: @"0.5.2", info[@"CFBundleVersion"] ?: @"520",
+          NSProcessInfo.processInfo.operatingSystemVersionString, chatVer,
+          [readyVer stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet],
+          hasExpr, hasEgg, cfg[@"voice"] ?: @"ja", cfg[@"openingVoice"] ?: @"ja",
+          cfg[@"portraitVoice"] ?: @"follow", cfg[@"restVoice"] ?: @"follow",
+          cfg[@"completeVoice"] ?: @"follow", cfg[@"approvalVoice"] ?: @"follow",
+          [(cfg[@"portraitTap"] ?: @YES) boolValue], cfg[@"gauge"] ?: @"cells",
+          [cfg[@"fontEnabled"] boolValue], [cfg[@"task"] boolValue], [cfg[@"remind"] boolValue],
+          cfg[@"appearance"] ?: @"follow", tail];
+  if (!testing) {
+    NSPasteboard *pb = NSPasteboard.generalPasteboard;
+    [pb clearContents];
+    [pb setString:report forType:NSPasteboardTypeString];
+  }
+  [self hint:@"已复制脱敏诊断摘要"];
+}
 - (void)control:(id)sender {
   NSInteger tag = [sender tag];
   if (tag == 3) {
@@ -351,32 +452,7 @@ static LVPanel *panel(BOOL click) {
     return;
   }
   if (tag == 5 || tag == 6) {
-    BOOL restore = tag == 6;
-    if (prompt(restore ? @"恢复此前的外观？" : @"应用暖白和石墨主题？",
-               restore
-                   ? @"还原本预览版保存的明暗配色和受管理的字号。安装后对这两组配色的手动修改会被替换。"
-                   : @"将备份原配色并更新 ~/.codex/config.toml 的外观字段。",
-               @[ @"取消", @"继续" ]) != 1)
-      return;
-    // Serialize with pending font writes. Validate the original palette before
-    // changing any managed preferences or disabling appearance sync.
-    __block BOOL ok = NO;
-    dispatch_sync(writes, ^{
-      if (restore && (!execute(@"theme", @[ @"restore", @"--test" ]) ||
-                      !execute(@"prefs", @[ @"all" ])))
-        return;
-      ok = execute(@"theme", @[ restore ? @"restore" : @"apply" ]);
-    });
-    if (ok && restore) {
-      NSMutableDictionary *settings = [cfg mutableCopy] ?: [NSMutableDictionary new];
-      settings[@"sync"] = @NO;
-      [D setObject:settings forKey:@"mac043"];
-      [self js:@"p.sync=false;lastSync='';render()"];
-    }
-    prompt(ok ? @"外观已更新" : @"部分外观未更新",
-           ok ? @"若客户端尚未刷新，请在任务结束后重开 ChatGPT。"
-              : @"请检查配置与原主题备份。遇到内联配色、旧版空备份或文件冲突时，请先保留原件并查阅恢复说明。",
-           @[ @"好" ]);
+    [self applyOrRestoreTheme:(tag == 6)];
     return;
   }
   if (!ready)
@@ -413,6 +489,35 @@ static OSStatus layoutKey(EventHandlerCallRef chain, EventRef event, void *ctx) 
   [obj js:@"if(dial.open)layoutRoot.getElementById('lv-cancel').click();else if(!playing)layout()"];
   return noErr;
 }
+- (NSDictionary *)loadConfig {
+  NSDictionary *saved = [D dictionaryForKey:@"mac052"];
+  if (saved)
+    return saved;
+  NSDictionary *prev = [D dictionaryForKey:@"mac043"];
+  if (prev) {
+    NSMutableDictionary *m = [prev mutableCopy];
+    if (!m[@"openingVoice"])
+      m[@"openingVoice"] = m[@"voice"] ?: @"ja";
+    if (!m[@"fontEnabled"])
+      m[@"fontEnabled"] = @NO;
+    if (!m[@"gauge"])
+      m[@"gauge"] = @"cells";
+    if (!m[@"portraitTap"])
+      m[@"portraitTap"] = @YES;
+    return m;
+  }
+  NSMutableDictionary *d = [NSMutableDictionary new];
+  for (NSString *k in @[
+         @"quota", @"speed", @"timer", @"remind", @"interval", @"volume", @"sound", @"left", @"hide",
+         @"noart", @"alpha"
+       ]) {
+    if ([D objectForKey:k])
+      d[k] = [D objectForKey:k];
+  }
+  if ([D integerForKey:@"seconds"] == 14)
+    d[@"mode"] = @"full";
+  return d;
+}
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
   testing = [NSProcessInfo.processInfo.arguments containsObject:@"--verify"];
 #ifdef LV_TEST
@@ -430,25 +535,57 @@ static OSStatus layoutKey(EventHandlerCallRef chain, EventRef event, void *ctx) 
   mode = @"system";
   sizes = @[ @15, @13 ];
   writes = dispatch_queue_create("leaf.settings", DISPATCH_QUEUE_SERIAL);
-  cfg = [D dictionaryForKey:@"mac043"];
-  if (!cfg) {
-    NSMutableDictionary *d = [NSMutableDictionary new];
-    for (NSString *k in @[
-           @"quota", @"speed", @"timer", @"remind", @"interval", @"volume", @"sound", @"left", @"hide",
-           @"noart", @"alpha"
-         ]) {
-      if ([D objectForKey:k])
-        d[k] = [D objectForKey:k];
-    }
-    if ([D integerForKey:@"seconds"] == 14)
-      d[@"mode"] = @"full";
-    cfg = d;
-  }
+  if ([NSProcessInfo.processInfo.arguments containsObject:@"--quiet-reload"])
+    opened =
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:COD].firstObject.processIdentifier;
+  cfg = [self loadConfig];
   if (testing)
-    cfg = @{@"quota" : @YES, @"timer" : @YES, @"speed" : @YES, @"remind" : @YES, @"volume" : @0};
+    cfg = @{
+      @"quota" : @YES,
+      @"timer" : @YES,
+      @"speed" : @YES,
+      @"remind" : @YES,
+      @"portraitTap" : @YES,
+      @"volume" : @0,
+      @"whisperVolume" : @40
+    };
   if (!testing) {
     EventTypeSpec spec = {kEventClassKeyboard, kEventHotKeyPressed};
     InstallApplicationEventHandler(layoutKey, 1, &spec, (__bridge void *)self, NULL);
+    __weak Leaf *weakSelf = self;
+    mouseMonitor = [NSEvent
+        addGlobalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp)
+                                      handler:^(NSEvent *e) {
+                                        Leaf *owner = weakSelf;
+                                        if (!owner || !owner->wasFront || !owner->ready ||
+                                            owner->usingUI || owner->browsing) {
+                                          if (owner)
+                                            owner->mouseDownValid = NO;
+                                          return;
+                                        }
+                                        NSEventModifierFlags mods =
+                                            e.modifierFlags &
+                                            (NSEventModifierFlagShift | NSEventModifierFlagControl |
+                                             NSEventModifierFlagOption | NSEventModifierFlagCommand);
+                                        NSPoint pt = NSEvent.mouseLocation;
+                                        if (e.type == NSEventTypeLeftMouseDown) {
+                                          owner->mouseDownValid =
+                                              (mods == 0 && NSPointInRect(pt, owner->board.frame));
+                                          owner->mouseDownPt = pt;
+                                        } else if (e.type == NSEventTypeLeftMouseUp) {
+                                          BOOL ok = owner->mouseDownValid && mods == 0 &&
+                                                    hypot(pt.x - owner->mouseDownPt.x,
+                                                          pt.y - owner->mouseDownPt.y) <= 5.0 &&
+                                                    NSPointInRect(pt, owner->board.frame);
+                                          owner->mouseDownValid = NO;
+                                          if (ok) {
+                                            NSRect f = owner->board.frame;
+                                            CGFloat wx = pt.x - f.origin.x;
+                                            CGFloat wy = f.origin.y + f.size.height - pt.y;
+                                            [owner run:@"portraitTap" args:@[ @(wx), @(wy) ]];
+                                          }
+                                        }
+                                      }];
     [self startStatus];
     [self poll];
   }
@@ -489,7 +626,7 @@ static OSStatus layoutKey(EventHandlerCallRef chain, EventRef event, void *ctx) 
   [web setValue:@NO forKey:@"drawsBackground"];
   web.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   [board.contentView addSubview:web];
-  [web loadFileURL:[NSURL fileURLWithPath:path(@"index-p2.html")]
+  [web loadFileURL:[NSURL fileURLWithPath:path(@"index.html")]
       allowingReadAccessToURL:[NSURL fileURLWithPath:dir() isDirectory:YES]];
   if (testing) {
     board.alphaValue = .01;
@@ -504,14 +641,15 @@ static OSStatus layoutKey(EventHandlerCallRef chain, EventRef event, void *ctx) 
     [NSRunLoop.mainRunLoop addTimer:t forMode:NSRunLoopCommonModes];
     if (![FM fileExistsAtPath:@"/Applications/ChatGPT.app"])
       prompt(@"未找到 ChatGPT.app", @"请将带 Codex 的 ChatGPT.app 安装到“应用程序”文件夹。", @[ @"好" ]);
-    else if ([cfg[@"autoOpen"] boolValue] || ![D dictionaryForKey:@"mac043"])
+    else if ([cfg[@"autoOpen"] boolValue] ||
+             (![D dictionaryForKey:@"mac052"] && ![D dictionaryForKey:@"mac043"]))
       [self go];
   }
 }
 - (void)webView:(WKWebView *)v
     decidePolicyForNavigationAction:(WKNavigationAction *)a
                     decisionHandler:(void (^)(WKNavigationActionPolicy))done {
-  done([a.request.URL.path isEqual:path(@"index-p2.html")] && a.request.URL.fileURL
+  done([a.request.URL.path isEqual:path(@"index.html")] && a.request.URL.fileURL
            ? WKNavigationActionPolicyAllow
            : WKNavigationActionPolicyCancel);
 }
@@ -597,20 +735,52 @@ static OSStatus layoutKey(EventHandlerCallRef chain, EventRef event, void *ctx) 
   [self hint:@"定位不可用，请选择城市或填写坐标"];
   loc = nil;
 }
+- (BOOL)validAudioName:(NSString *)n {
+  if (![n isKindOfClass:NSString.class])
+    return NO;
+  NSRegularExpression *re = [NSRegularExpression
+      regularExpressionWithPattern:@"^(?:(?:ja|zh|en)-[0-7]|portrait/ja-[0-9])$"
+                           options:0
+                             error:nil];
+  return [re numberOfMatchesInString:n options:0 range:NSMakeRange(0, n.length)] == 1;
+}
+- (void)stopAudio {
+  player.delegate = nil;
+  [player stop];
+  player = nil;
+  audioToken = nil;
+}
+- (void)audioPlayerDidFinishPlaying:(AVAudioPlayer *)p successfully:(BOOL)flag {
+  if (p != player)
+    return;
+  NSNumber *tok = audioToken;
+  player.delegate = nil;
+  player = nil;
+  audioToken = nil;
+  if (ready && tok)
+    [self run:@"audioDone" args:@[ tok ]];
+}
 - (void)audio:(NSArray *)v {
-  if (v.count != 2)
+  if (v.count < 2)
     return;
   NSString *n = v[0];
-  if (![n isKindOfClass:NSString.class] || [n containsString:@".."] || [n hasPrefix:@"/"])
+  if (![self validAudioName:n])
     return;
-  [player stop];
+  [self stopAudio];
+  NSNumber *tok = v.count >= 3 && [v[2] isKindOfClass:NSNumber.class] ? v[2] : @0;
   NSURL *u = [NSURL fileURLWithPath:path([NSString stringWithFormat:@"audio/%@.mp3", n])];
   player = [[AVAudioPlayer alloc] initWithContentsOfURL:u error:nil];
+  player.delegate = self;
   player.volume = testing ? 0 : MIN(1, MAX(0, [v[1] floatValue] / 100));
-  if (![player play])
+  audioToken = tok;
+  if (![player play]) {
+    [self stopAudio];
     [self hint:@"语音播放失败"];
-  else if (testing)
-    NSLog(@"Voice %.2fs", player.duration);
+    if (ready)
+      [self run:@"audioDone" args:@[ tok ]];
+  } else if (testing) {
+    NSLog(@"Voice %@ %.2fs", n, player.duration);
+  }
 }
 - (void)userContentController:(WKUserContentController *)ctl
       didReceiveScriptMessage:(WKScriptMessage *)m {
@@ -633,12 +803,12 @@ static OSStatus layoutKey(EventHandlerCallRef chain, EventRef event, void *ctx) 
     [self input:[v boolValue]];
   else if ([k isEqual:@"save"] && !testing) {
     cfg = v;
-    [D setObject:cfg forKey:@"mac043"];
+    [D setObject:cfg forKey:@"mac052"];
     lastPoll = 0;
   } else if ([k isEqual:@"tone"])
     [self tone:[v boolValue]];
   else if ([k isEqual:@"stop"])
-    [player stop];
+    [self stopAudio];
   else if ([k isEqual:@"previewAlert"])
     [self alert:v preview:YES];
   else if ([k isEqual:@"audio"])
@@ -659,6 +829,12 @@ static OSStatus layoutKey(EventHandlerCallRef chain, EventRef event, void *ctx) 
     [self pick];
   else if ([k isEqual:@"shortcut"] || [k isEqual:@"removeShortcut"])
     [self shortcut:[k hasPrefix:@"remove"]];
+  else if ([k isEqual:@"themeApply"])
+    [self applyOrRestoreTheme:NO];
+  else if ([k isEqual:@"themeRestore"])
+    [self applyOrRestoreTheme:YES];
+  else if ([k isEqual:@"diagnostics"])
+    [self copyDiagnostics];
   else if ([k isEqual:@"studio"])
     [self studio];
   else if ([k isEqual:@"error"])
@@ -702,6 +878,7 @@ static OSStatus layoutKey(EventHandlerCallRef chain, EventRef event, void *ctx) 
         hot = NULL;
       }
       wasFront = NO;
+      mouseDownValid = NO;
       [self js:@"suspend()"];
       [self input:NO];
       [board orderOut:nil];
@@ -740,7 +917,11 @@ static OSStatus layoutKey(EventHandlerCallRef chain, EventRef event, void *ctx) 
 - (void)applicationWillTerminate:(NSNotification *)n {
   if (hot)
     UnregisterEventHotKey(hot);
-  [player stop];
+  if (mouseMonitor) {
+    [NSEvent removeMonitor:mouseMonitor];
+    mouseMonitor = nil;
+  }
+  [self stopAudio];
   if (alertPlayer.running)
     [alertPlayer terminate];
   receive.readabilityHandler = nil;

@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>LeafVein Mac Preview</string>
+	<string>LeafVein Mac</string>
 	<key>CFBundleExecutable</key>
 	<string>LeafVein</string>
 	<key>CFBundleIdentifier</key>
@@ -13,9 +13,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.4.3</string>
+	<string>0.5.2</string>
 	<key>CFBundleVersion</key>
-	<string>432</string>
+	<string>520</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>LSUIElement</key>

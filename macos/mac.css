@@ -71,6 +71,7 @@ body.edit #shade {
   mask-repeat: no-repeat;
 }
 html body #leafvein-print.awayP::after,
+html body #leafvein-print.awayP > .lv-speaking,
 html body #leafvein-print.awayL::before,
 html body #leafvein-print.awayM .rl09-usage {
   opacity: 0 !important;
@@ -84,6 +85,9 @@ html body #leafvein-print.awayM .rl09-usage {
   box-shadow: 0 0 0 8px
     color-mix(in srgb, var(--paper) var(--paperAlpha, 85%), transparent);
   border-radius: 3px;
+}
+#leafvein-print [data-gauge] .rl09-quota {
+  padding-top: 0;
 }
 .rl09-number {
   font-family: ui-monospace, monospace !important;
@@ -99,7 +103,7 @@ html body #leafvein-print.awayM .rl09-usage {
   padding: 14px 20px 48px;
 }
 aside {
-  width: min(376px, 100%);
+  width: min(392px, 100%);
   max-height: 100%;
   display: flex;
   flex-direction: column;
@@ -157,6 +161,10 @@ em {
   font-size: 10px;
   color: var(--orange);
   font-weight: 700;
+  white-space: nowrap;
+}
+header small {
+  white-space: nowrap;
 }
 #seal {
   border-right: 1px solid var(--edge);
@@ -164,7 +172,8 @@ em {
   display: flex;
   margin-right: 3px;
 }
-svg {
+header svg,
+#loader svg {
   width: 45px;
   height: 24px;
 }
@@ -196,14 +205,15 @@ button:hover {
   color: var(--muted);
 }
 nav {
-  padding: 7px 12px 0;
+  padding: 7px 10px 0;
   border-bottom: 1px solid var(--edge);
-  gap: 4px;
+  gap: 3px;
 }
 nav button {
   flex: 1;
   border-radius: 4px 4px 0 0;
-  padding: 8px 0;
+  padding: 7px 2px;
+  font-size: 12.5px;
   border-bottom: 2px solid transparent;
 }
 nav .active {
@@ -237,7 +247,7 @@ h3:not(:first-child) {
   border-top: 1px solid var(--edge);
 }
 .row {
-  min-height: 37px;
+  min-height: 36px;
   justify-content: space-between;
 }
 p {
@@ -255,7 +265,7 @@ p {
 .group button {
   flex: 1;
   font-size: 12px;
-  padding: 5px 6px;
+  padding: 5px 5px;
 }
 .group .active,
 #done,
@@ -263,6 +273,74 @@ p {
   background: var(--ink);
   color: var(--on);
   font-weight: 600;
+}
+.gauge-choices {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin: 6px 0 8px;
+}
+.gauge-choices button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 6px 6px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--field);
+  font-size: 11.5px;
+}
+.gauge-choices button.active {
+  border-color: var(--orange);
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--orange);
+}
+.lv-gauge-example {
+  width: 44px;
+  height: 36px;
+  fill: none;
+  display: block;
+}
+.lv-gauge-example .back {
+  stroke: color-mix(in srgb, var(--muted) 28%, transparent);
+}
+.lv-gauge-example .five {
+  stroke: var(--green);
+}
+.lv-gauge-example .week {
+  stroke: var(--ink);
+}
+.lv-gauge-example circle {
+  fill: var(--paper);
+}
+.scene-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  margin: 3px 0;
+}
+.scene-row > span {
+  width: 58px;
+  flex: none;
+  font-size: 12px;
+}
+.scene-row .group {
+  flex: 1;
+  background: var(--paper);
+}
+.scene-row .group button {
+  padding: 4px 3px;
+  font-size: 11.5px;
+}
+.scene-row .play-btn {
+  flex: none;
+  padding: 4px 7px;
+  font-size: 12px;
+  background: var(--paper);
 }
 input[type="checkbox"] {
   appearance: none;
@@ -334,11 +412,16 @@ details {
 }
 summary {
   cursor: pointer;
+  font-size: 12.5px;
 }
 details input:not([type="checkbox"]),
 details select,
 details button {
   background: var(--paper) !important;
+}
+details .group button.active {
+  background: var(--ink) !important;
+  color: var(--on) !important;
 }
 footer {
   justify-content: space-between;
@@ -358,21 +441,28 @@ footer span:before {
 }
 #caption {
   position: fixed;
-  bottom: 15%;
+  bottom: 14%;
   left: 50%;
   transform: translateX(-50%);
   max-width: 80%;
   width: max-content;
   z-index: 15;
   background: var(--paper);
-  padding: 15px 24px;
+  padding: 14px 22px;
   border-left: 3px solid var(--orange);
   box-shadow: 0 6px 32px var(--shadow);
   border-radius: 4px;
-  font-size: 16px;
+  font-size: 15px;
+  line-height: 1.5;
 }
 #caption small {
-  margin-bottom: 6px;
+  margin-bottom: 5px;
+}
+#caption.portrait-anchor {
+  bottom: auto;
+  transform: none;
+  padding: 10px 16px;
+  font-size: 13.5px;
 }
 #cinema {
   position: fixed;
@@ -422,7 +512,6 @@ video {
     height: 51px;
   }
 }
-
 .rl09-speed .rl09-unit {
   display: inline;
   letter-spacing: 0;

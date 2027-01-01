@@ -74,7 +74,9 @@ def backup_contents(raw, data, current):
 def render(data, current):
     lines = []
     for key, mode in zip(KEYS, ("light", "dark")):
-        asset = data / "0.4.3-p1/themes" / mode / "codex-theme.txt"
+        asset = data / "0.5.2/themes" / mode / "codex-theme.txt"
+        if not asset.is_file():
+            asset = data / "0.4.3-p1/themes" / mode / "codex-theme.txt"
         theme = json.loads(asset.read_text(encoding="utf-8").split(":", 1)[1])["theme"]
         fonts = current.get(key, {}).get("fonts", {"code": '"SFMono-Regular"'})
         for suffix, fields in (

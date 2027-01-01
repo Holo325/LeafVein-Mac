@@ -20,7 +20,6 @@ let p,
   entry,
   night,
   clientMode,
-  manualMode,
   active = false,
   tab = 0,
   layoutRoot,
@@ -30,20 +29,68 @@ let p,
   forecast,
   solarKey,
   measurements = {},
-  mark = "",
   lastTick = 0,
   total = 0,
   left,
   bag = [],
-  history = [],
-  lastIdle = 0,
-  entered = 0;
+  portraitBag = [],
+  entered = 0,
+  usageNode,
+  quotaGroup,
+  quotaItems,
+  quotaDial,
+  quotaTime,
+  speedBox,
+  speedRate,
+  speedAvg,
+  clockBox,
+  clockVal,
+  clockNext;
 const shade = $("#shade"),
   box = $("#cinema"),
   video = $("video"),
-  caption = $("#caption");
+  caption = $("#caption"),
+  capFirst = $("#capFirst"),
+  capSecond = $("#capSecond");
+
+const LANG_LABELS = { zh: "中配", ja: "日配", en: "英配" };
+const SCENE_LIST = [
+  ["portrait", "点击立绘"],
+  ["rest", "休息提醒"],
+  ["complete", "任务完成"],
+  ["approval", "等待审批"],
+];
+const WHISPER_FACES = {
+  散步: 9,
+  喝水: 3,
+  休息: 2,
+  糖果: 6,
+  歇脚: 4,
+  撑伞: 10,
+  烦恼: 8,
+  放松: 9,
+};
+const PORTRAIT_REPLIES = [
+  [7, "咦？博士，你叫我呀？"],
+  [3, "让我猜猜……", "你在试我是不是水分身？"],
+  [11, "轻一点嘛。", "水分身也是会怕痒的哦。"],
+  [10, "噗……骗你的！", "怕痒的当然是我本人啦。"],
+  [9, "好啦，轮到我了。", "博士，手指借我一下？"],
+  [6, "……戳！", "嘿嘿，这下扯平啦。"],
+  [5, "还来？那我叫帮手喽。"],
+  [6, "杯子里的那位，", "快，帮我按住博士的手！"],
+  [4, "……博士。", "你把我的帮手喝掉啦？"],
+  [9, "嗯，算啦。", "至少你有好好喝水。"],
+];
+
 const opts = {
   voice: "ja",
+  openingVoice: "ja",
+  portraitVoice: "follow",
+  restVoice: "follow",
+  completeVoice: "follow",
+  approvalVoice: "follow",
+  portraitTap: true,
   mode: "short",
   frame: "auto",
   wave: true,
@@ -62,6 +109,7 @@ const opts = {
   end: "08:00",
   pause: 0,
   quota: false,
+  gauge: "cells",
   speed: false,
   timer: false,
   online: false,
@@ -81,9 +129,11 @@ const opts = {
   chosen: 0,
   autoOpen: false,
   landing: "resume",
+  fontEnabled: false,
   uiFont: "keep",
   codeFont: "keep",
 };
+
 const note = (s) => ($("#note").textContent = s),
   btn = (k, v) => '<button data-action="' + k + '">' + v + "</button>",
   row = (label, ctrl) =>
@@ -131,8 +181,357 @@ const time = (t) =>
       .map((i) => ("0" + Math.max(0, i)).slice(-2))
       .join(":");
 const cities = leafCities();
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+
+function sceneVoice(scene) {
+  const daily = Object.hasOwn(LANG_LABELS, p?.voice) ? p.voice : "ja";
+  if (scene === "opening") {
+    return Object.hasOwn(LANG_LABELS, p?.openingVoice) ? p.openingVoice : daily;
+  }
+  const v = p?.[scene + "Voice"];
+  return Object.hasOwn(LANG_LABELS, v) ? v : daily;
+}
+
+// Portrait expression & zero-ghosting speaking highlight layer (v0.5.2).
+let speakingLayer = null,
+  speakingLit = false,
+  speakingFade = null,
+  whisperSpeaking = false,
+  alertSpeakingNow = false,
+  activeFaceId = null,
+  audioSeq = 0,
+  activeAudioToken = 0;
+
+function finishSpeakingFade() {
+  speakingFade?.cancel();
+  speakingFade = null;
+  if (!speakingLit) speakingLayer?.remove();
+}
+
+function lightPortrait(on, immediate = false) {
+  if (!speakingLayer) return;
+  const changed = speakingLit !== on;
+  speakingLit = on;
+  if (on && speakingLayer.parentNode !== pr) pr.append(speakingLayer);
+  if (immediate || reducedMotion.matches || !speakingLayer.animate) {
+    finishSpeakingFade();
+    return;
+  }
+  if (!changed) return;
+  const from = speakingFade
+    ? Number(getComputedStyle(speakingLayer).opacity)
+    : Number(!on);
+  const to = Number(on);
+  if (from === to) {
+    finishSpeakingFade();
+    return;
+  }
+  speakingFade?.cancel();
+  const motion = (speakingFade = speakingLayer.animate(
+    [{ opacity: from }, { opacity: to }],
+    {
+      duration: (on ? 240 : 360) * Math.sqrt(Math.abs(to - from)),
+      easing: on ? "cubic-bezier(.32,0,.25,1)" : "ease-in-out",
+      fill: "both",
+    },
+  ));
+  motion.onfinish = () => {
+    if (speakingFade === motion) finishSpeakingFade();
+  };
+}
+reducedMotion.addEventListener("change", () => {
+  if (reducedMotion.matches) finishSpeakingFade();
+});
+
+function showSpeaker() {
+  if (!pr || p?.custom || !portraitPack?.hasSpeaking) return;
+  const shown = !!(
+    window.boxes?.portrait?.show &&
+    !window.boxes.portrait.missing &&
+    window.boxes.portrait.opacity > 0
+  );
+  if (!shown || p.hide || dial?.open || playing) {
+    lightPortrait(false, true);
+    return;
+  }
+  if (!whisperSpeaking && !alertSpeakingNow) {
+    lightPortrait(false);
+    return;
+  }
+  if (!speakingLayer) {
+    speakingLayer = document.createElement("div");
+    speakingLayer.className = "lv-speaking";
+    speakingLayer.setAttribute("aria-hidden", "true");
+    speakingLayer.style.backgroundImage =
+      'url("expressions/speaking-body.png")';
+  }
+  lightPortrait(true);
+}
+
+function face(id) {
+  const key = id != null ? String(id) : null;
+  if (!key || !portraitPack?.expressions?.includes(key) || p?.custom) {
+    activeFaceId = null;
+    if (pr?.hasAttribute("data-lv-expression")) {
+      pr.removeAttribute("data-lv-expression");
+      pr.style.removeProperty("--lv-speaking-face");
+      pr.style.removeProperty("--lv-expression-day");
+      pr.style.removeProperty("--lv-expression-night");
+    }
+    return;
+  }
+  // Update resting & speaking layers simultaneously to prevent ghosting.
+  activeFaceId = key;
+  pr.style.setProperty(
+    "--lv-expression-day",
+    'url("expressions/' + key + '-day.png")',
+  );
+  pr.style.setProperty(
+    "--lv-expression-night",
+    'url("expressions/' + key + '-night.png")',
+  );
+  if (portraitPack?.speakingFaces?.includes(key)) {
+    pr.style.setProperty(
+      "--lv-speaking-face",
+      'url("expressions/speaking-' + key + '.png")',
+    );
+  } else {
+    pr.style.removeProperty("--lv-speaking-face");
+  }
+  pr.setAttribute("data-lv-expression", key);
+}
+
+function alertVoice(on) {
+  alertSpeakingNow = !!on;
+  showSpeaker();
+}
+
+function audioDone(tok) {
+  if (tok && tok !== activeAudioToken) return;
+  whisperSpeaking = false;
+  showSpeaker();
+}
+
+// Portrait tap state machine & exact silhouette hit-testing (v0.5.1 + v0.5.2).
+const portraitRecent = [];
+let eggStep = -1,
+  heldEgg = null,
+  portraitOutline = null,
+  portraitPen = null;
+
+function resetPortrait(clearFace = true) {
+  portraitRecent.length = 0;
+  eggStep = -1;
+  heldEgg = null;
+  if (clearFace) {
+    face(null);
+    caption.hidden = true;
+  }
+}
+
+function insidePortrait(x, y) {
+  const geo = window.geo,
+    b = window.boxes?.portrait;
+  if (!geo || !b?.show || b.missing || !b.opacity || !b.width) return false;
+  const s = geo.scale || 1;
+  const u = (x - geo.left) / s,
+    v = (y - geo.top) / s;
+  if (
+    u < 0 ||
+    v < 0 ||
+    u >= geo.w ||
+    v >= geo.h ||
+    u < b.left ||
+    u > b.left + b.width ||
+    v < b.top ||
+    v > b.top + b.height
+  )
+    return false;
+  const factor = (384 * 0.96) / b.width;
+  const px = (u - b.left - b.width / 2) * factor + 192;
+  const cy = geo.compact ? 287 + (1080 - 574) * 0.5178 - 108 : 432;
+  const py = (v - b.top - b.height / 2) * factor + cy;
+  if (!portraitOutline) {
+    portraitOutline = new Path2D(
+      "M150 207L160 224Q178 195 205 211L205 195L233 248L241 258L233 269L246 329" +
+        "L263 327L298 288L290 267L306 274Q304 262 324 274L323 290" +
+        "L340 281L324 304L335 366L317 338L310 315L283 368L302 417L298 461" +
+        "L315 550L280 520L263 565L266 598L106 598L91 555L96 500" +
+        "L75 544L55 522L63 465L112 375L80 347L54 334L52 302L77 282L124 274L150 247Z " +
+        "M77 337L58 365L49 365L56 392L23 508L12 646L36 518L71 399L88 368Z",
+    );
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    portraitPen = canvas.getContext("2d");
+  }
+  return portraitPen?.isPointInPath(portraitOutline, px, py) === true;
+}
+
+function nextShuffled(pool) {
+  if (!pool.length) {
+    for (let i = 0; i < 8; i++) pool.push(i);
+    for (let j = 7; j > 0; j--) {
+      const r = Math.floor(Math.random() * (j + 1));
+      [pool[r], pool[j]] = [pool[j], pool[r]];
+    }
+  }
+  return pool.pop();
+}
+
+function triggerPortraitTap(nowMs = performance.now()) {
+  if (
+    !p?.portraitTap ||
+    p.custom ||
+    p.hide ||
+    playing ||
+    !shade.hidden ||
+    dial?.open ||
+    quiet()
+  )
+    return null;
+  if (eggStep < 0) {
+    while (portraitRecent.length && nowMs - portraitRecent[0] >= 10000)
+      portraitRecent.shift();
+    portraitRecent.push(nowMs);
+    if (portraitRecent.length < 3) {
+      const idx = nextShuffled(portraitBag);
+      whisper(idx, false, { scene: "portrait", fromPortrait: true });
+      return { kind: "ordinary", index: idx };
+    }
+    portraitRecent.length = 0;
+  }
+  eggStep = (eggStep + 1) % (2 * PORTRAIT_REPLIES.length);
+  if (eggStep % 2) return { kind: "hold", step: eggStep };
+  const lineIndex = eggStep / 2;
+  const [faceId, first, second] = PORTRAIT_REPLIES[lineIndex];
+  heldEgg = { faceId, first, second, lineIndex };
+  speakLine(
+    { name: "立绘彩蛋", first, second: second || "", cue: 1700 },
+    false,
+    {
+      scene: "portrait",
+      fromPortrait: true,
+      faceId,
+      eggIndex: lineIndex,
+      holdCaption: true,
+    },
+  );
+  return { kind: "egg", index: lineIndex, faceId, first, second: second || "" };
+}
+
+function portraitTap(x, y) {
+  if (!insidePortrait(x, y)) return false;
+  return !!triggerPortraitTap();
+}
+
+function buildUsageDOM() {
+  const node = document.createElement("div");
+  node.className = "rl09-usage";
+  node.setAttribute("role", "group");
+  node.setAttribute("aria-label", "Codex 剩余额度");
+  const statsBox = document.createElement("div");
+  statsBox.className = "rl09-stats";
+  node.appendChild(statsBox);
+
+  quotaGroup = document.createElement("div");
+  quotaGroup.className = "rl09-quota";
+  statsBox.appendChild(quotaGroup);
+
+  quotaItems = [
+    ["five", "300", "5 小时剩余", "5H"],
+    ["week", "10080", "每周剩余", "7D"],
+  ].map(([key, win, title, abbr]) => {
+    const r = document.createElement("div");
+    r.className = "rl09-row";
+    const line = document.createElement("div");
+    line.className = "rl09-line";
+    const cap = document.createElement("span");
+    cap.className = "rl09-caption";
+    cap.textContent = title;
+    const ab = document.createElement("span");
+    ab.className = "rl09-abbr";
+    ab.textContent = abbr;
+    const val = document.createElement("span");
+    val.className = "rl09-number";
+    val.textContent = "—";
+    line.append(cap, ab, val);
+    const track = document.createElement("div");
+    track.className = "rl09-track";
+    const fill = document.createElement("div");
+    fill.className = "rl09-fill";
+    track.appendChild(fill);
+    const resetEl = document.createElement("div");
+    resetEl.className = "rl09-reset";
+    resetEl.textContent = "暂无可用记录";
+    r.append(line, track, resetEl);
+    quotaGroup.appendChild(r);
+    return {
+      key,
+      win,
+      row: r,
+      value: val,
+      fill,
+      note: resetEl,
+      amount: null,
+    };
+  });
+  quotaDial = leafQuotaDial(node, quotaGroup, quotaItems);
+  quotaTime = document.createElement("div");
+  quotaTime.className = "rl09-time";
+  quotaGroup.appendChild(quotaTime);
+
+  speedBox = document.createElement("div");
+  speedBox.className = "rl09-speed";
+  speedBox.hidden = true;
+  const sLine = document.createElement("div");
+  sLine.className = "rl09-line";
+  const sCap = document.createElement("span");
+  sCap.className = "rl09-caption";
+  sCap.textContent = "输出速度";
+  const sAbbr = document.createElement("span");
+  sAbbr.className = "rl09-abbr";
+  sAbbr.textContent = "≈";
+  speedRate = document.createElement("span");
+  speedRate.className = "rl09-number";
+  speedRate.textContent = "—";
+  sLine.append(sCap, sAbbr, speedRate);
+  speedAvg = document.createElement("div");
+  speedAvg.className = "rl09-reset";
+  speedAvg.hidden = true;
+  speedBox.append(sLine, speedAvg);
+  statsBox.appendChild(speedBox);
+
+  clockBox = document.createElement("div");
+  clockBox.className = "rl09-clock";
+  clockBox.hidden = true;
+  const cLine = document.createElement("div");
+  cLine.className = "rl09-line";
+  const cCap = document.createElement("span");
+  cCap.className = "rl09-caption";
+  cCap.textContent = "前台累计";
+  const cAbbr = document.createElement("span");
+  cAbbr.className = "rl09-abbr";
+  cAbbr.textContent = "◷";
+  clockVal = document.createElement("span");
+  clockVal.className = "rl09-number";
+  clockVal.textContent = "00:00:00";
+  cLine.append(cCap, cAbbr, clockVal);
+  const cFoot = document.createElement("div");
+  cFoot.className = "rl09-line rl09-reset";
+  const cFootLabel = document.createElement("span");
+  cFootLabel.textContent = "下次提醒";
+  clockNext = document.createElement("span");
+  clockNext.textContent = "已关闭";
+  cFoot.append(cFootLabel, clockNext);
+  clockBox.append(cLine, cFoot);
+  statsBox.appendChild(clockBox);
+
+  usageNode = node;
+  pr.replaceChildren(node);
+}
+
 function settings() {
-  let [work, tone, alerts] = all("article");
+  const [work, tone, opening, alerts, tools] = all("article");
   work.innerHTML =
     h("工作区") +
     actions(btn("layout", "窗口布局　↗"), btn("studio", "离线工坊　↗")) +
@@ -143,24 +542,33 @@ function settings() {
     tip("把留白调到侧栏的实际宽度。布局编辑器里可单独移动档案、标志和数据。") +
     h("用量与计时") +
     toggle("quota", "剩余额度") +
+    '<div class="gauge-choices" id="gaugeChoices" role="group" aria-label="额度样式"></div>' +
     toggle("pacing", "额度消耗进度标记") +
     toggle("online", "允许通过本机 Codex CLI 查询") +
     tip(
-      "默认仅看最近活跃主会话的本地快照。开启在线查询后，每 5 分钟读取一次 CLI 登录账号的额度。",
+      "环心优先显示 5 小时剩余，缺少该周期时显示每周剩余。默认读取近期活跃主会话快照，开启在线查询后每 5 分钟读取一次 CLI 额度。",
     ) +
     toggle("speed", "输出速度估算") +
     tip("按相邻两次用量记录估算，可能包含工具与推理输出。") +
     toggle("timer", "显示前台计时") +
     row("前台累计", '<output id="elapsed"></output>' + btn("reset", "清零")) +
-    h("启动与切换") +
-    toggle("sweep", "检测到活跃会话变化时显示细线", btn("sweep", "试播")) +
-    toggle("autoOpen", "打开叶脉时启动 ChatGPT") +
-    row("冷启动时", group("landing", { resume: "上次页面", new: "新聊天" })) +
-    actions(
-      btn("shortcut", "创建桌面入口"),
-      btn("removeShortcut", "移除入口"),
-    ) +
-    tip("新聊天仅在由叶脉启动已退出的 ChatGPT 时生效。");
+    h("切换动效") +
+    toggle("sweep", "检测到活跃会话变化时显示细线", btn("sweep", "试播"));
+
+  const gc = $("#gaugeChoices");
+  for (const [style, label] of [
+    ["cells", "分格环"],
+    ["dial", "连续环"],
+    ["bar", "原版条形"],
+  ]) {
+    const b = document.createElement("button");
+    b.dataset.opt = "gauge";
+    b.dataset.v = style;
+    b.textContent = label;
+    leafQuotaPreview(b, style);
+    gc.appendChild(b);
+  }
+
   tone.innerHTML =
     h("外观") +
     group("appearance", {
@@ -187,15 +595,17 @@ function settings() {
     ) +
     actions(btn("locate", "单次定位"), btn("clear", "清除位置")) +
     '<p id="forecast"></p></section>' +
-    h("排版与壁纸") +
+    h("数据底板与壁纸") +
     range("bar", "数据底板") +
     actions(btn("import", "导入工坊 PNG"), btn("default", "内置明暗壁纸")) +
     '<p id="artInfo"></p>' +
     tip(
       "使用工坊导出的 16:9 PNG。导入时读取图片中保存的布局，恢复内置壁纸会找回原布局。",
     ) +
-    h("Codex 字体") +
-    tip("请先在菜单栏叶子里应用 Codex 配色。") +
+    h("阅读排版") +
+    toggle("fontEnabled", "字体替换") +
+    '<p id="fontHint"></p>' +
+    '<section id="fontControls">' +
     row(
       "界面字体",
       '<select data-k="uiFont"><option value="keep">保持原样</option><option>PingFang SC</option><option>Songti SC</option><option>Hiragino Sans GB</option></select>',
@@ -207,11 +617,54 @@ function settings() {
     row("界面字号", field("uiSize", "number", 'min="11" max="16"')) +
     row("代码字号", field("codeSize", "number", 'min="8" max="24"')) +
     actions(btn("font", "应用字体和字号"), btn("undoFont", "恢复原设置")) +
-    tip("仅点击应用时写入 Codex。其余字体偏好保持不变。");
+    tip("需先在「工具」或菜单栏应用 Codex 配色。关闭字体替换会保留此处选择并恢复原生字体。") +
+    "</section>";
+
+  opening.innerHTML =
+    h("开屏动效") +
+    group("mode", {
+      off: "关闭",
+      trace: "双环",
+      short: "6 秒",
+      full: "14 秒",
+    }) +
+    row("开屏配音", group("openingVoice", LANG_LABELS)) +
+    row(
+      "画幅",
+      group("frame", { auto: "自适应", contain: "完整", cover: "铺满" }),
+    ) +
+    toggle("wave", "水波展开当前工作区") +
+    toggle("sound", "播放开屏声音") +
+    range("volume", "音量") +
+    actions(btn("play", "▷　预览开屏")) +
+    tip("按 M 临时切换声音，Esc 跳过。开屏配音可独立于日常配音。") +
+    h("启动方式") +
+    toggle("autoOpen", "打开叶脉时启动 ChatGPT") +
+    row("冷启动时", group("landing", { resume: "上次页面", new: "新聊天" })) +
+    tip("新聊天仅在由叶脉启动已退出的 ChatGPT 时生效。");
+
+  const sceneRows = SCENE_LIST.map(
+    ([id, label]) =>
+      '<div class="scene-row"><span>' +
+      label +
+      "</span>" +
+      group(id + "Voice", { follow: "跟随", zh: "中", ja: "日", en: "英" }) +
+      '<button class="play-btn" data-action="scene-' +
+      id +
+      '" title="试听' +
+      label +
+      '">▷</button></div>',
+  ).join("");
+
   alerts.innerHTML =
-    row("配音语言", group("voice", { zh: "中配", ja: "日配", en: "英配" })) +
-    tip("开屏、休息、任务完成和审批共用一种配音。") +
-    h("提醒") +
+    h("配音语言") +
+    row("日常配音", group("voice", LANG_LABELS)) +
+    '<details id="sceneBox"><summary>按场景设置　<span id="sceneSummary"></span></summary>' +
+    sceneRows +
+    '<p id="sceneHint"></p></details>' +
+    h("互动与提醒") +
+    toggle("portraitTap", "点击立绘播放语音", btn("scene-portrait", "▷ 试听")) +
+    '<p id="eggHint"></p>' +
     toggle("dnd", "免打扰时段", btn("pause", "延后 15 分")) +
     row("本地时间", field("start", "time") + field("end", "time")) +
     toggle("remind", "缪缪的悄悄话", btn("try", "▷ 试听")) +
@@ -238,45 +691,49 @@ function settings() {
     tip(
       "想在当前窗口听到短任务提醒，可关闭「仅在后台播放」并将最小耗时设为 0 秒。未提供审批事件的客户端不会自动播放审批语音。",
     ) +
-    "</details>" +
-    h("开屏动效") +
-    group("mode", {
-      off: "关闭",
-      trace: "双环",
-      short: "6 秒",
-      full: "14 秒",
-    }) +
-    row(
-      "画幅",
-      group("frame", { auto: "自适应", contain: "完整", cover: "铺满" }),
+    "</details>";
+
+  tools.innerHTML =
+    h("启动入口") +
+    actions(
+      btn("shortcut", "创建桌面入口"),
+      btn("removeShortcut", "移除入口"),
     ) +
-    toggle("wave", "水波展开当前工作区") +
-    toggle("sound", "播放开屏声音") +
-    range("volume", "音量") +
-    actions(btn("play", "▷　预览开屏")) +
-    tip("按 M 临时切换声音，Esc 跳过。");
+    tip("桌面入口为指向本应用的符号链接，便于与 ChatGPT 一起启动。") +
+    h("Codex 配色") +
+    actions(
+      btn("themeApply", "应用暖白/石墨配色"),
+      btn("themeRestore", "恢复原外观"),
+    ) +
+    tip("应用配色前自动备份原主题；恢复操作会还原受管理的配色与字体。") +
+    h("诊断与反馈") +
+    actions(btn("diagnostics", "复制脱敏诊断摘要")) +
+    tip(
+      "LeafVein Mac 0.5.2 · 仅包含版本、系统、资源状态、非敏感设置和最近通知诊断，不含对话内容、账号或会话 ID。",
+    );
+
   $("#search").oninput = search;
   $("#cities").onchange = (e) => {
-    let v = cities[Number(e.target.value)];
+    const v = cities[Number(e.target.value)];
     if (v) loc(v[0], v[3], v[4]);
   };
   search();
   all("nav button").forEach((n, i) => (n.onclick = () => selectTab(i)));
   shade.onclick = (e) => {
-    let b = e.target.closest("button");
+    const b = e.target.closest("button");
     if (e.target === shade || b?.id === "exit" || b?.id === "done") closeMenu();
     else if (b?.dataset.opt) set(b.dataset.opt, b.dataset.v);
     else if (b?.dataset.action) act(b.dataset.action);
   };
   shade.oninput = (e) => {
-    let k = e.target.dataset.k;
+    const k = e.target.dataset.k;
     if (k && e.target.type === "range") {
       p[k] = +e.target.value;
       render();
     }
   };
   shade.onchange = (e) => {
-    let n = e.target,
+    const n = e.target,
       k = n.dataset.k;
     if (!k) return;
     let v =
@@ -294,6 +751,7 @@ function settings() {
     set(k, v);
   };
 }
+
 function loc(name, lat, lon) {
   p.city = name;
   p.lat = lat;
@@ -301,7 +759,7 @@ function loc(name, lat, lon) {
   set("appearance", "sun");
 }
 function search() {
-  let q = $("#search").value.trim().toLowerCase();
+  const q = $("#search").value.trim().toLowerCase();
   $("#cities").replaceChildren(
     new Option("请选择…", "-1"),
     ...cities.flatMap(([n, s, a], i) =>
@@ -323,16 +781,26 @@ function set(k, v) {
     render();
     return;
   }
-  if (k === "voice") post("stop");
+  if (k === "voice" || k === "portraitVoice" || k === "restVoice") {
+    post("stop");
+    whisperSpeaking = false;
+    showSpeaker();
+    if (k === "voice" || k === "portraitVoice") resetPortrait();
+  }
+  if (k === "portraitTap" && !v) resetPortrait();
   if (k === "quota" && !v) p.online = false;
   if (k === "online" && v) p.quota = true;
+  if (k === "fontEnabled" && !v) {
+    // Preserve chosen font/size options while restoring native ChatGPT typography.
+    post("font", []);
+  }
   save();
   render();
 }
 function render() {
-  for (let n of all("[data-k]")) {
-    let k = n.dataset.k;
-    if (n.type === "checkbox") n.checked = p[k];
+  for (const n of all("[data-k]")) {
+    const k = n.dataset.k;
+    if (n.type === "checkbox") n.checked = !!p[k];
     else n.value = p[k];
     if (n.type === "range")
       $("#" + k + "Value").innerText = p[k] + (k === "side" ? " px" : "%");
@@ -341,9 +809,29 @@ function render() {
     n.classList.toggle("active", p[n.dataset.opt] === n.dataset.v),
   );
   $("#sun").hidden = p.appearance !== "sun";
+  $("#fontControls").hidden = !p.fontEnabled;
+  $("#fontHint").textContent = p.fontEnabled
+    ? "已开启字体替换，调整后点击「应用字体和字号」生效。"
+    : "默认沿用 ChatGPT 原生正文、代码字体和字号。关闭时保留下方选项。";
   $("#artInfo").innerText = p.custom
     ? "正在使用工坊 PNG"
     : "内置 · 缪尔赛思　/　叶脉 42%";
+
+  const customCount = SCENE_LIST.filter(
+    ([id]) => p[id + "Voice"] && p[id + "Voice"] !== "follow",
+  ).length;
+  $("#sceneSummary").textContent = customCount
+    ? customCount + " 项单独设置"
+    : "全部跟随日常";
+  $("#sceneHint").textContent =
+    "选择「跟随」即使用日常配音（" + LANG_LABELS[sceneVoice("rest")] + "）。";
+  const pv = sceneVoice("portrait");
+  $("#eggHint").textContent = p.custom
+    ? "使用自定义工坊壁纸时不可触发内置立绘点击。"
+    : (pv === "ja"
+        ? "单击右侧立绘听悄悄话，10 秒内连点三次触发十句日配彩蛋（之后每两下换一句）。开启时鼠标悬停不隐藏立绘。"
+        : "单击右侧立绘听悄悄话，10 秒内连点三次触发彩蛋；连点彩蛋仅有日配，当前仅显示字幕。");
+
   root.style.setProperty(
     "--sidebar",
     Math.min(p.side, Math.max(0, innerWidth - 500)) + "px",
@@ -351,12 +839,14 @@ function render() {
   root.style.setProperty("--paperAlpha", p.bar + "%");
   document.body.classList.toggle("focus", p.hide && !dial.open);
   $("#shade").style.justifyContent = p.left ? "flex-start" : "flex-end";
+  if (quotaDial) quotaDial.set(p.gauge || "cells");
   appearance();
   stats();
+  showSpeaker();
   ed.refresh();
 }
 function appearance() {
-  let key = [p.lat, p.lon, Math.floor(Date.now() / 60000)].join();
+  const key = [p.lat, p.lon, Math.floor(Date.now() / 60000)].join();
   if (key !== solarKey) {
     solarKey = key;
     forecast = leafSolar(Date.now(), p.lat, p.lon);
@@ -404,6 +894,7 @@ function selectTab(i) {
 }
 function menu(i = tab) {
   if (!box.hidden || dial.open) return;
+  resetPortrait();
   shade.hidden = false;
   selectTab(i);
   render();
@@ -414,6 +905,7 @@ function closeMenu() {
   post("input", false);
 }
 function layout() {
+  resetPortrait();
   shade.hidden = true;
   document.body.classList.remove("focus");
   document.body.classList.add("edit");
@@ -434,12 +926,21 @@ function act(a) {
     case "removeShortcut":
     case "locate":
     case "import":
+    case "themeApply":
+    case "themeRestore":
+    case "diagnostics":
       post(a);
       break;
     case "font":
+      if (!p.fontEnabled) {
+        p.fontEnabled = true;
+        save();
+        render();
+      }
       post("font", [p.uiSize, p.codeSize, p.uiFont, p.codeFont]);
       break;
     case "undoFont":
+      p.fontEnabled = false;
       p.uiFont = p.codeFont = "keep";
       post("font", []);
       save();
@@ -477,15 +978,24 @@ function act(a) {
     case "walk":
       shade.hidden = true;
       post("input", false);
-      whisper(p.chosen, false);
+      whisper(p.chosen, false, { scene: "rest" });
       break;
     case "try":
-      whisper(p.chosen, true);
+    case "scene-rest":
+      whisper(p.chosen, true, { scene: "rest" });
+      break;
+    case "scene-portrait":
+      whisper(p.chosen, true, { scene: "portrait" });
       break;
     case "complete":
+    case "scene-complete":
+      task("complete");
+      note("正在试听 · " + LANG_LABELS[sceneVoice("complete")] + " · 任务完成");
+      break;
     case "approval":
-      task(a);
-      note("正在试听 · " + (a === "complete" ? "任务完成" : "等待审批"));
+    case "scene-approval":
+      task("approval");
+      note("正在试听 · " + LANG_LABELS[sceneVoice("approval")] + " · 等待审批");
       break;
     case "play":
       if (p.mode === "off") {
@@ -507,12 +1017,13 @@ function custom(data, restore = false) {
     if (layout) ed.load(layout);
     p.layout = ed.snapshot();
     p.custom = true;
+    resetPortrait();
     save();
   }
   render();
 }
 function sweep() {
-  if (!p.hide && !matchMedia("(prefers-reduced-motion:reduce)").matches)
+  if (!p.hide && !reducedMotion.matches)
     $("#line").animate(
       [
         { opacity: 0, transform: "translateX(-80%)" },
@@ -532,39 +1043,36 @@ function updateTimes() {
 }
 function stats() {
   updateTimes();
-  let data = measurements,
-    q = "";
-  if (p.quota)
-    for (const [k, n, abbr] of [
-      ["300", "5 小时剩余", "5H"],
-      ["10080", "每周剩余", "7D"],
-    ]) {
-      let v = data[k],
-        reset = (v?.[1] || 0) * 1000;
-      if (reset && reset < Date.now()) v = null;
-      let pace =
-        v && p.pacing
-          ? computeQuotaPacing({
-              remainingPercent: v[0],
-              resetsAt: reset,
-              windowMs: +k * 60000,
-              nowMs: Date.now(),
-            }).status
-          : "unavailable";
-      q +=
-        '<div class="rl09-row" data-tone="' +
-        (!v ? "none" : v[0] <= 20 ? "low" : "") +
-        '" data-alert="' +
-        classifyQuotaAlert(v?.[0]) +
-        '" data-pacing="' +
-        pace +
-        '">' +
-        metric(n, abbr, v ? v[0] + "%" : "—") +
-        '<div class="rl09-track"><div class="rl09-fill" style="width:' +
-        (v?.[0] || 0) +
-        '%"></div></div><div class="rl09-reset">' +
-        (v && reset
-          ? (k === "10080"
+  if (!usageNode) return;
+  const data = measurements;
+  const now = Date.now();
+  quotaGroup.hidden = !p.quota;
+  if (p.quota) {
+    for (const item of quotaItems) {
+      let v = data[item.win];
+      const reset = (v?.[1] || 0) * 1000;
+      if (reset && reset < now) v = null;
+      const ok = !!(v && Number.isFinite(v[0]) && v[0] >= 0 && v[0] <= 100);
+      item.amount = ok ? v[0] : null;
+      item.row.dataset.tone = !ok ? "none" : v[0] <= 20 ? "low" : "normal";
+      if (ok && p.pacing) {
+        const pace = computeQuotaPacing({
+          remainingPercent: v[0],
+          resetsAt: reset,
+          windowMs: +item.win * 60000,
+          nowMs: now,
+        }).status;
+        item.row.dataset.alert = classifyQuotaAlert(v[0]);
+        item.row.dataset.pacing = pace;
+      } else {
+        item.row.removeAttribute("data-alert");
+        item.row.removeAttribute("data-pacing");
+      }
+      item.value.textContent = ok ? leafQuotaLabel(v[0]) : "—";
+      item.fill.style.width = (ok ? v[0] : 0) + "%";
+      item.note.textContent =
+        ok && reset
+          ? (item.win === "10080"
               ? new Date(reset).toLocaleDateString("zh-CN", {
                   month: "numeric",
                   day: "numeric",
@@ -572,67 +1080,38 @@ function stats() {
               : "") +
             time(reset) +
             " 重置"
-          : "暂无可用记录") +
-        "</div></div>";
+          : "暂无可用记录";
     }
-  let speed =
-    data.speed != null && Date.now() - data.at * 1000 < 45000
-      ? data.speed
-      : null;
-  let html =
-    '<div class="rl09-quota" ' +
-    (q ? "" : "hidden") +
-    ">" +
-    q +
-    (q && data.stamp
-      ? '<div class="rl09-time">' +
-        (data.cli ? "CLI " : "快照 ") +
-        time(data.stamp * 1000) +
-        "</div>"
-      : "") +
-    "</div>" +
-    '<div class="rl09-speed" ' +
-    (p.speed ? "" : "hidden") +
-    ">" +
-    metric(
-      "输出速度",
-      "≈",
+    quotaTime.textContent = data.stamp
+      ? (data.cli ? "CLI " : "快照 ") + time(data.stamp * 1000)
+      : "";
+    quotaDial.draw();
+  }
+
+  speedBox.hidden = !p.speed;
+  if (p.speed) {
+    const speed =
+      data.speed != null && now - data.at * 1000 < 45000 ? data.speed : null;
+    speedRate.innerHTML =
       speed == null
         ? "—"
-        : "≈" + speed + '<small class="rl09-unit">t/s</small>',
-    ) +
-    (data.average
-      ? '<div class="rl09-reset">分段均速　' + data.average + " t/s</div>"
-      : "") +
-    "</div>" +
-    '<div class="rl09-clock" ' +
-    (p.timer ? "" : "hidden") +
-    ">" +
-    metric("前台累计", "◷", clock(total)) +
-    '<div class="rl09-line rl09-reset"><span>下次提醒</span><span>' +
-    (p.remind ? clock(left) : "已关闭") +
-    "</span></div></div>";
-  let node = pr.querySelector(".rl09-usage");
-  node.hidden = !p.timer && !p.quota && !p.speed;
-  if (html !== mark) {
-    mark = html;
-    node.firstChild.innerHTML = html;
-    ed.refresh();
+        : "≈" + speed + '<small class="rl09-unit">t/s</small>';
+    speedAvg.hidden = !data.average;
+    if (data.average) speedAvg.textContent = "分段均速　" + data.average + " t/s";
   }
-}
-function metric(name, abbr, value) {
-  return (
-    '<div class="rl09-line"><span class="rl09-caption">' +
-    name +
-    '</span><span class="rl09-abbr">' +
-    abbr +
-    '</span><span class="rl09-number">' +
-    value +
-    "</span></div>"
-  );
+
+  clockBox.hidden = !p.timer;
+  if (p.timer) {
+    clockVal.textContent = clock(total);
+    clockNext.textContent = p.remind ? clock(left) : "已关闭";
+  }
+
+  const wasHidden = usageNode.hidden;
+  usageNode.hidden = !p.timer && !p.quota && !p.speed;
+  if (wasHidden !== usageNode.hidden) ed.refresh();
 }
 function quiet() {
-  let t = time(Date.now());
+  const t = time(Date.now());
   return (
     p.pause > Date.now() ||
     (p.dnd &&
@@ -649,31 +1128,123 @@ function updateData(d) {
   measurements = d;
   stats();
 }
+
 let c1, c2;
-function whisper(n, preview) {
-  let a = voices[p.voice][n];
+function positionCaption(fromPortrait) {
+  const geo = window.geo,
+    v = window.boxes?.portrait;
+  if (
+    fromPortrait &&
+    !p.custom &&
+    geo &&
+    !geo.compact &&
+    v?.show &&
+    !v.missing &&
+    v.opacity > 0
+  ) {
+    const w = v.width / 0.96,
+      h = v.height / 0.92;
+    const x = v.left + v.width / 2 - 0.3924 * w,
+      y = v.top + v.height / 2 + 0.3062 * h;
+    if (w >= 210 && x >= geo.w / 2 + 378 && x + w * 0.788 <= geo.w && y > 32) {
+      const s = geo.scale || 1;
+      caption.classList.add("portrait-anchor");
+      caption.style.left = geo.left + x * s + "px";
+      caption.style.top = geo.top + y * s + "px";
+      caption.style.maxWidth = Math.max(180, w * 0.788 * s) + "px";
+      return;
+    }
+  }
+  caption.classList.remove("portrait-anchor");
+  caption.style.left = "";
+  caption.style.top = "";
+  caption.style.maxWidth = "";
+}
+
+function speakLine(
+  line,
+  preview,
+  {
+    scene = "rest",
+    fromPortrait = false,
+    faceId = null,
+    audioClip = null,
+    eggIndex = null,
+    holdCaption = false,
+  } = {},
+) {
   clearTimeout(c1);
   clearTimeout(c2);
   post("stop");
-  if (p.spoken) post("audio", [p.voice + "-" + n, p.whisperVolume]);
+  whisperSpeaking = false;
+  const lang = sceneVoice(scene);
+  if (fromPortrait) {
+    face(faceId ?? WHISPER_FACES[line.name] ?? null);
+  }
+  let clipToPlay = null;
+  if (p.spoken && p.whisperVolume > 0) {
+    if (eggIndex !== null) {
+      // Upstream v0.5.2 rule: Easter Egg plays 10 Japanese voice lines only when portrait scene is Japanese.
+      if (lang === "ja" && portraitPack?.hasPortraitJa) {
+        clipToPlay = "portrait/ja-" + eggIndex;
+      }
+    } else if (audioClip) {
+      clipToPlay = audioClip;
+    }
+  }
+  if (clipToPlay) {
+    activeAudioToken = ++audioSeq;
+    whisperSpeaking = true;
+    showSpeaker();
+    post("audio", [clipToPlay, p.whisperVolume, activeAudioToken]);
+  } else {
+    showSpeaker();
+  }
   if (preview) {
-    note(a.first + (a.second || ""));
+    note(
+      LANG_LABELS[lang] +
+        " · " +
+        line.first +
+        (line.second || ""),
+    );
     return;
   }
-  let speak = (s) => {
-    caption.hidden = false;
-    $("#caption div").textContent = s;
-  };
-  speak(a.first);
-  if (a.second) c1 = setTimeout(() => speak(a.second), a.cue || 2600);
-  c2 = setTimeout(
-    () => (caption.hidden = true),
-    Math.max(5500, (a.cue || 0) + 3700),
-  );
+  positionCaption(fromPortrait);
+  caption.hidden = false;
+  capFirst.textContent = line.first;
+  capSecond.textContent = line.second || "";
+  capSecond.hidden = !line.second;
+  if (line.second && line.cue) {
+    capSecond.style.visibility = "hidden";
+    c1 = setTimeout(() => {
+      capSecond.style.visibility = "visible";
+    }, line.cue);
+  } else {
+    capSecond.style.visibility = "visible";
+  }
+  if (!holdCaption) {
+    c2 = setTimeout(() => {
+      caption.hidden = true;
+      if (fromPortrait && !heldEgg) face(null);
+    }, Math.max(5500, (line.cue || 0) + 3700));
+  }
 }
+
+function whisper(n, preview, { scene = "rest", fromPortrait = false } = {}) {
+  const lang = sceneVoice(scene);
+  const a = voices[lang][n];
+  speakLine(a, preview, {
+    scene,
+    fromPortrait,
+    faceId: fromPortrait ? WHISPER_FACES[a.name] : null,
+    audioClip: lang + "-" + n,
+  });
+}
+
 function clearAway() {
   pr.classList.remove("awayP", "awayM", "awayL");
 }
+
 function tick(fg, idle, x, y, mode) {
   active = fg;
   if (p.sync && lastSync && clientMode === lastSync && mode !== clientMode) {
@@ -697,12 +1268,21 @@ function tick(fg, idle, x, y, mode) {
     !dial.open &&
     window.boxes
   ) {
-    for (let [k, c] of [
+    const keepPortraitVisible =
+      (p.portraitTap && !p.custom) ||
+      whisperSpeaking ||
+      alertSpeakingNow ||
+      !!heldEgg;
+    for (const [k, c] of [
       ["portrait", "awayP"],
       ["logo", "awayL"],
       ["meter", "awayM"],
     ]) {
-      let b = window.boxes[k],
+      if (k === "portrait" && keepPortraitVisible) {
+        pr.classList.remove("awayP");
+        continue;
+      }
+      const b = window.boxes[k],
         px = x - pr.getBoundingClientRect().left;
       pr.classList.toggle(
         c,
@@ -713,7 +1293,7 @@ function tick(fg, idle, x, y, mode) {
       );
     }
   } else clearAway();
-  let now = Date.now(),
+  const now = Date.now(),
     dt = (now - lastTick) / 1000;
   lastTick = now;
   if (!active || p.hide || !box.hidden) return;
@@ -731,14 +1311,7 @@ function tick(fg, idle, x, y, mode) {
     idle > 1.4 &&
     idle < 180
   ) {
-    if (!bag.length) {
-      bag = Array.from({ length: 8 }, (_, i) => i);
-      for (let j = 7; j > 0; j--) {
-        let r = Math.floor(Math.random() * (j + 1));
-        [bag[r], bag[j]] = [bag[j], bag[r]];
-      }
-    }
-    whisper(bag.pop());
+    whisper(nextShuffled(bag), false, { scene: "rest" });
     left = p.interval * 60;
   }
   if (now - entered > 1000) {
@@ -774,15 +1347,15 @@ function finish(skipped = false) {
 }
 function resizeFilm() {
   frame = leafFrame(innerWidth, innerHeight, p.frame, p.mode, 3840, 2160);
-  for (let k of ["width", "height", "left", "top"])
+  for (const k of ["width", "height", "left", "top"])
     video.style[k] = frame[k] + "px";
 }
 function ripple() {
   if (!playing) return;
-  let f = frame,
+  const f = frame,
     t = video.currentTime;
   if (p.wave && t >= f.start) {
-    let u = Math.min(1, (t - f.start) / (f.end - f.start)),
+    const u = Math.min(1, (t - f.start) / (f.end - f.start)),
       radius = (f.diameter / 2) * (u * u * (3 - 2 * u));
     box.style.maskImage =
       "radial-gradient(circle at " +
@@ -807,8 +1380,7 @@ function play(preview = false) {
   if (playing) return;
   if (
     p.mode === "off" ||
-    (!preview &&
-      (p.hide || matchMedia("(prefers-reduced-motion:reduce)").matches))
+    (!preview && (p.hide || reducedMotion.matches))
   )
     return;
   if (p.mode === "trace") {
@@ -816,6 +1388,7 @@ function play(preview = false) {
     trace();
     return;
   }
+  resetPortrait();
   post("stop");
   post("input", true);
   playing = true;
@@ -827,8 +1400,8 @@ function play(preview = false) {
   video.muted = p.sound;
   mute();
   resizeFilm();
-  video.src =
-    "cinema/" + p.mode + (p.voice === "ja" ? "" : "-" + p.voice) + ".mp4";
+  const ov = sceneVoice("opening");
+  video.src = "cinema/" + p.mode + (ov === "ja" ? "" : "-" + ov) + ".mp4";
   video.onplaying = () => {
     if (!playing) return;
     $("#loader").hidden = true;
@@ -878,9 +1451,10 @@ window.onresize = () => {
 };
 function init(config, mode, sizes) {
   p = Object.assign({}, opts, { uiSize: sizes[0], codeSize: sizes[1] }, config);
+  if (!config?.openingVoice && config?.voice) p.openingVoice = config.voice;
   left = p.interval * 60;
   clientMode = mode;
-  let seed = p.layout || leafLayoutModel().defaults();
+  const seed = p.layout || leafLayoutModel().defaults();
   if (!p.layout && p.alpha) {
     seed.portrait.opacity = p.alpha;
     seed.portrait.show = !p.noart;
@@ -894,7 +1468,7 @@ function init(config, mode, sizes) {
     },
   });
   pr = ed.print;
-  pr.innerHTML = '<div class="rl09-usage"><div class="rl09-stats"></div></div>';
+  buildUsageDOM();
   ed.mount();
   layoutRoot = $("#leafvein-layout").shadowRoot;
   dial = layoutRoot.querySelector("dialog");
@@ -910,6 +1484,9 @@ function init(config, mode, sizes) {
 function suspend() {
   active = false;
   post("stop");
+  whisperSpeaking = false;
+  resetPortrait();
+  lightPortrait(false, true);
   if (playing) finish(true);
   if (!shade.hidden) closeMenu();
   if (dial.open) layoutRoot.getElementById("lv-cancel").click();

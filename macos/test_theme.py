@@ -39,7 +39,7 @@ class ThemeTests(unittest.TestCase):
         self.config.parent.mkdir()
         self.config.write_bytes(ORIGINAL.encode())
         for mode in ("light", "dark"):
-            asset = self.data / "0.4.3-p1/themes" / mode / "codex-theme.txt"
+            asset = self.data / "0.5.2/themes" / mode / "codex-theme.txt"
             asset.parent.mkdir(parents=True)
             asset.write_text(
                 'fixture:{"theme":{"surface":"#112233","semanticColors":{}}}',
@@ -227,7 +227,7 @@ class ThemeTests(unittest.TestCase):
                 theme.update("apply")
             self.assertEqual(self.config.read_bytes(), ORIGINAL.encode())
             self.assertEqual(list(self.config.parent.iterdir()), [self.config])
-            self.assertEqual(list(self.data.iterdir()), [self.data / "0.4.3-p1"])
+            self.assertEqual(list(self.data.iterdir()), [self.data / "0.5.2"])
 
     def test_write_failure_keeps_first_valid_backup(self):
         theme.update("apply")

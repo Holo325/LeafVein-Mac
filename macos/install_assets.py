@@ -1,33 +1,36 @@
-"""Install selected data from an unmodified LeafVein Voice 0.4.3 release ZIP for local playback.
+"""Install selected data from an unmodified LeafVein Voice 0.5.2 release ZIP for local playback.
 No Windows executables, startup or injection scripts run on this Mac."""
 
 import base64
-import json
 import hashlib
-import zipfile
-import sys
+import json
 import re
-import tempfile
-import subprocess
 import shutil
+import subprocess
+import sys
+import tempfile
+import wave
+import zipfile
 from pathlib import Path
+
+VERSION = "0.5.2"
+RELEASE_URL = "https://github.com/5942beat-dotcom/LeafVein/releases/download/v0.5.2/LeafVein-0.5.2-Voice-win-x64.zip"
+RELEASE_SHA256 = "9a215c52bfcd15d05a9b8e61bc20944ad79243d46960efe0e8d0a088e77803fe"
+ZIP_PREFIX = "LeafVein-0.5.2-Voice-win-x64/"
 
 root = Path.home() / "Library/Application Support/LeafVeinMacPreview"
 root.mkdir(mode=0o700, parents=True, exist_ok=True)
 temp = tempfile.TemporaryDirectory(dir=root)
 dest = Path(temp.name) / "data"
 dest.mkdir()
-# Resource schema is unchanged. Preserve the Preview 1 entry point for rollback.
-final = root / "0.4.3-p1"
+final = root / VERSION
 
 
-def prepare_preview(data):
-    import wave
-
+def convert_completion_audio(data):
     if data.is_symlink() or not data.is_dir():
         raise SystemExit("Invalid resource directory")
-    # Make the system player's input stereo PCM. The short lead-in gives a
-    # sleeping output device time to wake before the first syllable.
+    # Convert completion & approval clips to 48 kHz stereo PCM with a 650 ms
+    # wake-up lead-in so sleeping audio outputs do not clip the first syllable.
     for source in (data / "audio/completion").rglob("*.mp3"):
         if not source.resolve().is_relative_to(data.resolve()) or source.is_symlink():
             continue
@@ -65,24 +68,34 @@ def prepare_preview(data):
                     audio.writeframes(bytes(12000 * 4))
             padded.replace(source.with_suffix(".wav"))
         except (OSError, subprocess.SubprocessError, wave.Error, EOFError):
-            # afplay can play the original MP3 if the conversion is unavailable.
+            # afplay falls back to the original MP3 if conversion is unavailable.
             continue
-    for name in ("mac.js", "index.html"):
+
+
+def sync_ui(data):
+    for name in ("index.html", "mac.js", "mac.css"):
         content = Path(__file__).with_name(name).read_bytes()
-        if name == "index.html":
-            content = content.replace(b'src="mac.js"', b'src="mac-p2.js"')
         staged = Path(temp.name) / name
         staged.write_bytes(content)
-        staged.replace(data / (Path(name).stem + "-p2" + Path(name).suffix))
+        staged.replace(data / name)
 
+
+def validate_id(key):
+    if not re.fullmatch(r"[0-9]{1,3}", str(key)):
+        raise SystemExit(f"Unexpected expression id: {key}")
+    return str(key)
+
+
+if len(sys.argv) < 2:
+    raise SystemExit("Usage: install_assets.py <zip-path|--download|--upgrade>")
 
 if sys.argv[1] == "--upgrade":
     if not (final / "READY").is_file():
-        raise SystemExit("Missing Preview 1 resources")
-    prepare_preview(final)
+        raise SystemExit("Missing 0.5.2 resources")
+    convert_completion_audio(final)
+    sync_ui(final)
     temp.cleanup()
     raise SystemExit(0)
-
 
 if sys.argv[1] == "--download":
     archive = Path(temp.name) / "voice.zip"
@@ -102,51 +115,97 @@ if sys.argv[1] == "--download":
             "360",
             "--output",
             str(archive),
-            "https://github.com/5942beat-dotcom/LeafVein/releases/download/v0.4.3/LeafVein-0.4.3-Voice-win-x64.zip",
+            RELEASE_URL,
         ],
         check=True,
     )
 else:
     archive = Path(sys.argv[1])
+
 with archive.open("rb") as f:
-    if (
-        hashlib.file_digest(f, "sha256").hexdigest()
-        != "addc43d6a52f0f95c0546ea90aef4c0630cb50cefe42a08a580de381c08b48a5"
-    ):
-        raise SystemExit("v0.4.3 Voice SHA-256 不匹配")
+    if hashlib.file_digest(f, "sha256").hexdigest() != RELEASE_SHA256:
+        raise SystemExit("v0.5.2 Voice SHA-256 不匹配")
+
 z = zipfile.ZipFile(archive)
-prefix = "LeafVein-0.4.3-Voice-win-x64/"
 
 
 def load(p):
-    return z.read(prefix + p)
+    return z.read(ZIP_PREFIX + p)
 
 
 def put(p, data):
     out = dest / p
     out.parent.mkdir(exist_ok=True, parents=True)
-    out.write_bytes(data if isinstance(data, bytes) else data.encode())
+    out.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
 
 
 for name in z.namelist():
-    if not name.startswith(prefix):
+    if not name.startswith(ZIP_PREFIX):
         continue
-    p = name[len(prefix) :]
+    p = name[len(ZIP_PREFIX) :]
     if re.fullmatch(
-        r"cinema/(short|full)(-zh|-en)?\.mp4|audio/completion/(zh/|en/)?(approval|complete)-0[123]\.mp3|themes/(dark|light)/codex-theme.txt|themes/(dark/)?background\.png|Studio\.html|LICENSE|THIRD_PARTY_NOTICES\.md|legal/[a-zA-Z0-9.-]+\.txt",
+        r"cinema/(short|full)(-zh|-en)?\.mp4|audio/completion/(zh/|en/)?(approval|complete)-0[123]\.mp3|themes/(dark|light)/codex-theme\.txt|themes/(dark/)?background\.png|Studio\.html|LICENSE|THIRD_PARTY_NOTICES\.md|legal/[a-zA-Z0-9.-]+\.txt",
         p,
     ):
         put(p, load(p))
-s = load("engine/assets/renderer-inject.js").decode()
-pack = json.JSONDecoder().raw_decode(s, s.index('{"enabled":false,"voiced":true'))[0][
-    "languages"
-]
+
+s = load("engine/assets/renderer-inject.js").decode("utf-8")
+speech = json.JSONDecoder().raw_decode(s, s.index('{"enabled":false,"voiced":true'))[0]
+pack = speech["languages"]
 assert set(pack) == {"ja", "zh", "en"}
 for lang, items in pack.items():
     assert len(items) == 8
     for i, item in enumerate(items):
         put(f"audio/{lang}-{i}.mp3", base64.b64decode(item.pop("mp3"), validate=True))
-put("voice.js", "const voices=" + json.dumps(pack, ensure_ascii=False) + ";")
+
+portrait_ja = speech.get("portraitJa") or []
+has_portrait_ja = len(portrait_ja) == 10 and all(
+    isinstance(x, str) and x for x in portrait_ja
+)
+assert has_portrait_ja
+for i, encoded in enumerate(portrait_ja):
+    put(f"audio/portrait/ja-{i}.mp3", base64.b64decode(encoded, validate=True))
+
+expressions = speech.get("expressions") or {}
+expr_ids = []
+for raw_id, pair in sorted(expressions.items(), key=lambda kv: int(validate_id(kv[0]))):
+    eid = validate_id(raw_id)
+    put(f"expressions/{eid}-day.png", base64.b64decode(pair["day"], validate=True))
+    put(f"expressions/{eid}-night.png", base64.b64decode(pair["night"], validate=True))
+    expr_ids.append(eid)
+assert len(expr_ids) == 10
+
+speaking = speech.get("speaking") or {}
+has_speaking = bool(speaking.get("body"))
+assert has_speaking
+put(
+    "expressions/speaking-body.png",
+    base64.b64decode(speaking["body"], validate=True),
+)
+speaking_ids = []
+for raw_id, encoded in sorted(
+    (speaking.get("faces") or {}).items(), key=lambda kv: int(validate_id(kv[0]))
+):
+    eid = validate_id(raw_id)
+    put(f"expressions/speaking-{eid}.png", base64.b64decode(encoded, validate=True))
+    speaking_ids.append(eid)
+assert len(speaking_ids) == 10
+
+portrait_meta = {
+    "hasPortraitJa": has_portrait_ja,
+    "expressions": expr_ids,
+    "hasSpeaking": has_speaking,
+    "speakingFaces": speaking_ids,
+}
+put(
+    "voice.js",
+    "const voices="
+    + json.dumps(pack, ensure_ascii=False)
+    + ";\nconst portraitPack="
+    + json.dumps(portrait_meta, ensure_ascii=False)
+    + ";\n",
+)
+
 for name in [
     "layout-ui.js",
     "layout-model.js",
@@ -156,13 +215,17 @@ for name in [
     "leaf-entry.css",
     "leaf-usage.css",
     "leaf-fit.css",
+    "leaf-usage.js",
     "cities.js",
     "solar.js",
     "pacing.js",
     "layout-png.cjs",
 ]:
-    code = load("studio/" + name).decode()
+    code = load("studio/" + name).decode("utf-8")
     if name == "layout.js":
+        assert "leafLayoutUI(host,css,!!desktop)" in code
+        assert "e.ctrlKey||e.meta," in code
+        assert "if(dialog.open)renderTools();" in code
         code = (
             code.replace(
                 "leafLayoutUI(host,css,!!desktop)", "leafLayoutUI(host,css,true)"
@@ -170,11 +233,16 @@ for name in [
             .replace("e.ctrlKey||e.meta,", "e.ctrlKey||e.metaKey,")
             .replace(
                 "if(dialog.open)renderTools();",
-                "window.boxes=fit;if(dialog.open)renderTools();",
+                "window.boxes=fit;window.geo=geo;if(dialog.open)renderTools();",
             )
         )
-    if name == "leaf-fit.css" or name == "leaf-entry.css":
-        code = re.sub(r"html[^\n]+ body:has\(> #leafvein-print\) \{[^}]+\}", "", code)
+    if name in ("leaf-fit.css", "leaf-entry.css"):
+        code = re.sub(
+            r"html[^\r\n]+body:has\(> #leafvein-print\)[^{]*\{[^}]+\}",
+            "",
+            code,
+            flags=re.S,
+        )
     if name == "leaf-intro.js":
         code = code.replace(
             "if(!main.checkVisibility(",
@@ -183,25 +251,31 @@ for name in [
     if name == "pacing.js":
         code = code.replace("export function", "function")
     put(name.replace(".cjs", ".js"), code)
+
 put(
     "editor.js",
     "const editorCSS="
     + json.dumps(
-        load("studio/layout.css").decode()
+        load("studio/layout.css").decode("utf-8")
         + '\n.trigger{display:none!important} .panel{font-family:"PingFang SC",system-ui}'
     )
     + ";",
 )
 z.close()
-for n in ["index.html", "mac.js", "mac.css"]:
-    shutil.copyfile(Path(__file__).with_name(n), dest / n)
-put("READY", "0.4.3-p1")
-prepare_preview(dest)
+
+sync_ui(dest)
+put("READY", VERSION)
+convert_completion_audio(dest)
+
+# Preserve custom workshop wallpaper across reinstall or upgrade from 0.4.3-p1.
+for candidate in (final / "user.png", root / "0.4.3-p1/user.png"):
+    if candidate.is_file() and not candidate.is_symlink():
+        shutil.copyfile(candidate, dest / "user.png")
+        break
+
 if final.exists():
     if final.is_symlink():
         raise SystemExit("Invalid resource directory")
-    if (final / "user.png").is_file():
-        shutil.copyfile(final / "user.png", dest / "user.png")
     prev = root / ("prior-" + Path(temp.name).name)
     final.rename(prev)
     try:
@@ -211,5 +285,6 @@ if final.exists():
         raise
 else:
     dest.rename(final)
+
 temp.cleanup()
-print("Local resources installed.")
+print("Local 0.5.2 resources installed.")

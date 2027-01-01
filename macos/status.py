@@ -1,16 +1,16 @@
 """One private stdio pipe. Return numeric counters only. No message bodies leave this process."""
 
-import time
-import os
-import sys
-import json
-import pathlib
 import datetime as dt
-import subprocess
-import select
-import tomllib
-import threading
+import json
 import math
+import os
+import pathlib
+import select
+import subprocess
+import sys
+import threading
+import time
+import tomllib
 from collections import deque
 
 home = pathlib.Path.home() / ".codex"
@@ -35,7 +35,7 @@ def limits(q):
         u = r.get("used_percent", r.get("usedPercent"))
         reset = r.get("resets_at", r.get("resetsAt", 0))
         if isinstance(u, (float, int)) and (not reset or reset > time.time()):
-            result[str(n)] = [max(0, min(100, round(100 - u))), reset]
+            result[str(n)] = [max(0, min(100, round(100 - u, 1))), reset]
     return result
 
 
@@ -64,7 +64,7 @@ def cli():
             dict(
                 id=1,
                 method="initialize",
-                params={"clientInfo": {"name": "leafvein_mac", "version": "0.4.3"}},
+                params={"clientInfo": {"name": "leafvein_mac", "version": "0.5.2"}},
             )
         )
         end = time.monotonic() + 12
@@ -149,12 +149,12 @@ def notice(path, stat, initial):
     offset = max(0, size - 1024 * 1024) if fresh else old[1]
     if not fresh and size == offset:
         return []
-    desktop = None if fresh else old[2]
+    desktop_ok = None if fresh else old[2]
     results = []
     with path.open("rb") as stream:
-        if desktop is None:
-            desktop = desktop_session(json.loads(stream.readline())["payload"])
-        if not desktop:
+        if desktop_ok is None:
+            desktop_ok = desktop_session(json.loads(stream.readline())["payload"])
+        if not desktop_ok:
             cursors[path] = (key, size, False)
             return []
         stream.seek(offset)
@@ -192,7 +192,7 @@ def notice(path, stat, initial):
                     results.append(value)
             except (TypeError, ValueError, OverflowError, KeyError, AttributeError):
                 continue
-    cursors[path] = (key, offset, desktop)
+    cursors[path] = (key, offset, desktop_ok)
     return results
 
 
