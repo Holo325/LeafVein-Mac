@@ -1,8 +1,8 @@
-# 晨露 Morning Dew · Mac 独立预览
+# 晨露 Morning Dew · Mac 独立适配版（1.0.2）
 
-本目录收录 [MYGO（Holo325）的 Mac 移植](https://github.com/5942beat-dotcom/LeafVein/pull/10)，基于贡献版 `1.0.1-r3`。主仓修订版 `1.0.2-preview.1` 面向 Apple Silicon，默认导入[晨露 1.0.2](https://github.com/5942beat-dotcom/LeafVein/releases/tag/agy-v1.0.2)，同时支持[晨露 1.0.1](https://github.com/5942beat-dotcom/LeafVein/releases/tag/agy-v1.0.1) 的旧安装与回退。Mac 预览与 Windows 稳定版分开发行。**本次修订还需要在 Apple Silicon 上构建并验收。**
+本目录收录 [MYGO（Holo325）的 Mac 移植](https://github.com/5942beat-dotcom/LeafVein/pull/10)，基于上游 [晨露 1.0.2](https://github.com/5942beat-dotcom/LeafVein/releases/tag/agy-v1.0.2)（`platform/agy`），同时支持 [晨露 1.0.1](https://github.com/5942beat-dotcom/LeafVein/releases/tag/agy-v1.0.1) 的旧安装与回退。Mac 版与 Windows 稳定版分开发行。
 
-贡献者曾在 MacBook Pro M5、macOS 27.3.1、Antigravity 2.43.1 验证旧版。以下为新修订版的目标环境和验收方法。
+已在 MacBook Pro（`Mac17,2`，Apple M5，`arm64`）、macOS 27.3.1（`26C91`）、Antigravity 2.43.1、Python 3.14.5、Node.js v22.22.1 完成原生构建、4 包（1.0.1/1.0.2 三语版与纯音效版）兼容测试及本机升级安装验证。以下为环境要求与验收方法：
 
 - Apple Silicon（arm64），macOS 14.0 及以上。尚未逐版验证，不提供 Intel 构建。
 - Google Antigravity 桌面客户端，安装到 `/Applications/Antigravity.app`。安装器只写入用户目录。
@@ -25,7 +25,7 @@ Mac 预览包只含适配代码、原生助手、脚本及说明。它不含上�
 
 ```sh
 bash agy/macos/build.sh
-(cd agy/macos/dist && shasum -a 256 -c MorningDew-Mac-1.0.2-preview.1-arm64.zip.sha256)
+(cd agy/macos/dist && shasum -a 256 -c MorningDew-Mac-1.0.2-arm64.zip.sha256)
 ```
 
 保存工作并按 `⌘ + Q` 完全退出 Antigravity。可直接在源码目录运行安装器，也可核对 Mac 预览包摘要后解压，打开 `Install.command` 选择 1 或 2 下载 1.0.2，或选 3 提供本地 ZIP。以下为源码方式的示例命令，按需要选择一条。

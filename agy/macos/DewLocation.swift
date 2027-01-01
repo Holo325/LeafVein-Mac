@@ -122,6 +122,19 @@ final class DewLocationApp: NSObject, NSApplicationDelegate, NSWindowDelegate, C
         manager = nil
         window?.close()
         NSApp.stop(nil)
+        if let wake = NSEvent.otherEvent(
+            with: .applicationDefined,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            subtype: 0,
+            data1: 0,
+            data2: 0
+        ) {
+            NSApp.postEvent(wake, atStart: true)
+        }
     }
 
     private func tick() {

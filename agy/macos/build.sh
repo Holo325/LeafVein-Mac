@@ -7,7 +7,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 VERSION="1.0.2"
-MAC_REVISION="1.0.2-preview.1"
+MAC_REVISION="1.0.2"
 TARGET_ARCH="arm64"
 MIN_MACOS="14.0"
 BUILD_DIR="$SCRIPT_DIR/build"
@@ -95,6 +95,9 @@ cat > "$LAUNCHER_APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 codesign --force --deep --sign - "$LAUNCHER_APP"
+codesign --verify --strict --verbose "$BUILD_DIR/DewAudio"
+codesign --verify --strict --verbose "$BUILD_DIR/DewLocation.app"
+codesign --verify --strict --verbose "$LAUNCHER_APP"
 
 echo "==> 组装纯代码 macOS 安装包（不含第三方素材）"
 mkdir -p "$STAGE_DIR/native" "$STAGE_DIR/scripts" "$DIST_DIR"

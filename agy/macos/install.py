@@ -31,7 +31,7 @@ else:  # Source checkout
     from scripts import maintenance
 
 VERSION = "1.0.2"
-MAC_REVISION = "1.0.2-preview.1"
+MAC_REVISION = "1.0.2"
 LEAD_IN_FRAMES = 31200   # 650 ms @ 48 kHz for USB audio device wake-up
 TRAIL_FRAMES = 12000     # 250 ms @ 48 kHz clean tail
 
@@ -1127,7 +1127,7 @@ def install_plugin(macos_root: Path, home: Path, node_cmd: str, zip_path: Path |
         if zip_path is None:
             if not upgrade:
                 raise RuntimeError("请选择已核实的晨露 ZIP。")
-            version, edition = maintenance.check_plugin(target)
+            version, edition = maintenance.check_plugin(target, mac=False)
             print(f"[OK] 复用已有插件 v{version} 的{EDITION_LABELS[edition]}，本次仅更新 Mac 适配。")
             shutil.copytree(target, plugin, symlinks=True)
         else:
